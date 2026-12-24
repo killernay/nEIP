@@ -44,6 +44,9 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       NODE_ENV: ${NODE_ENV:-production}
       PORT: ${PORT:-5400}
+      # Must listen on all interfaces inside the container for port mapping to work
+      HOST: 0.0.0.0
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:

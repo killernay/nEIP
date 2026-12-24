@@ -25,6 +25,13 @@ const envSchema = z.object({
     .enum(['development', 'production', 'test'])
     .default('development'),
   PORT: z.coerce.number().int().positive().default(5400),
+  /** Interface the API binds to. Loopback by default; set 0.0.0.0 to expose it. */
+  HOST: z.string().min(1).default('127.0.0.1'),
+  /** Whether the unauthenticated POST /auth/register endpoint is open. */
+  ALLOW_REGISTRATION: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
   LLM_API_KEY: z.string().optional(),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });

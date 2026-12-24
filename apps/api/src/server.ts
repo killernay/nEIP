@@ -59,9 +59,9 @@ export async function start(): Promise<FastifyInstance> {
   appInstance = app;
 
   try {
-    await app.listen({ port: env.PORT, host: '0.0.0.0' });
+    await app.listen({ port: env.PORT, host: env.HOST });
     bootstrapLogger.info(
-      { port: env.PORT, nodeEnv: env.NODE_ENV },
+      { host: env.HOST, port: env.PORT, nodeEnv: env.NODE_ENV },
       'nEIP API server listening',
     );
   } catch (err) {

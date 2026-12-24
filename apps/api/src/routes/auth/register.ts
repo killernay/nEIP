@@ -14,7 +14,7 @@
 
 import type { FastifyInstance, FastifyPluginOptions } from 'fastify';
 import * as argon2 from 'argon2';
-import { ValidationError, ConflictError, API_V1_PREFIX } from '@neip/shared';
+import { ValidationError, ConflictError, ForbiddenError, API_V1_PREFIX, env } from '@neip/shared';
 import { toISO } from '../../lib/to-iso.js';
 
 // ---------------------------------------------------------------------------
@@ -97,6 +97,14 @@ export async function registerRoute(
   fastify.post<{ Body: RegisterBody }>(
     `${API_V1_PREFIX}/auth/register`,
     {
+      // New users get the Owner role, so this endpoint stays closed unless
+      // ALLOW_REGISTRATION=true. Runs before body validation.
+      onRequest: async (request) => {
+        if (!env.ALLOW_REGISTRATION) {
+          request.log.warn('Registration attempted while disabled');
+          throw new ForbiddenError({ detail: 'Account registration is disabled.' });
+        }
+      },
       schema: {
         description: 'Register a new user account',
         tags: ['auth'],
