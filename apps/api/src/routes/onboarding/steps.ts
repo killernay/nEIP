@@ -188,6 +188,11 @@ async function getOrCreateOnboarding(
   return rows[0]!;
 }
 
+/** Calendar date as YYYY-MM-DD. Uses UTC so the server time zone cannot shift the day. */
+function isoDate(year: number, month: number, day: number): string {
+  return new Date(Date.UTC(year, month, day)).toISOString().slice(0, 10);
+}
+
 // ---------------------------------------------------------------------------
 // Step body schemas
 // ---------------------------------------------------------------------------
@@ -615,92 +620,90 @@ export async function stepsRoute(
         throw new NotFoundError({ detail: `Template "${templateCode}" not found.` });
       }
 
-      // ── 1. Seed Chart of Accounts ──
       const coaPreset = template.default_coa_preset;
       const allAccounts = [...TFAC_BASE_COA, ...(INDUSTRY_EXTRA_COA[coaPreset] ?? [])];
-
-      for (const account of allAccounts) {
-        const accountId = crypto.randomUUID();
-        await fastify.sql`
-          INSERT INTO chart_of_accounts (id, code, name_th, name_en, account_type, tenant_id)
-          VALUES (${accountId}, ${account.code}, ${account.nameTh}, ${account.nameEn}, ${account.accountType}, ${tenantId})
-          ON CONFLICT DO NOTHING
-        `;
-      }
-
-      // ── 2. Seed tax rates ──
-      const taxConfig = (template.default_tax_config ?? {}) as Record<string, unknown>;
-      if (taxConfig['vat_rate']) {
-        await fastify.sql`
-          INSERT INTO tax_rates (id, code, name_th, name_en, rate, tax_type, tenant_id)
-          VALUES (${crypto.randomUUID()}, 'VAT7', 'ภาษีมูลค่าเพิ่ม 7%', 'VAT 7%', 700, 'vat', ${tenantId})
-          ON CONFLICT DO NOTHING
-        `;
-      }
-      if (taxConfig['wht_services']) {
-        await fastify.sql`
-          INSERT INTO tax_rates (id, code, name_th, name_en, rate, tax_type, tenant_id)
-          VALUES (${crypto.randomUUID()}, 'WHT3', 'ภาษีหัก ณ ที่จ่าย 3%', 'WHT Services 3%', 300, 'wht', ${tenantId})
-          ON CONFLICT DO NOTHING
-        `;
-      }
-
-      // ── 3. Create fiscal year + 12 periods ──
+      const selectedModules = onboarding.selected_modules ?? template.default_modules;
       const currentYear = new Date().getFullYear();
       const startMonth = (onboarding.fiscal_year_start ?? 1) - 1;
-      const fyStartDate = new Date(currentYear, startMonth, 1);
-      const fyEndDate = new Date(currentYear + 1, startMonth, 0);
-
       const fiscalYearId = crypto.randomUUID();
-      await fastify.sql`
-        INSERT INTO fiscal_years (id, year, start_date, end_date, tenant_id)
-        VALUES (${fiscalYearId}, ${currentYear}, ${fyStartDate.toISOString().slice(0, 10)}, ${fyEndDate.toISOString().slice(0, 10)}, ${tenantId})
-        ON CONFLICT DO NOTHING
-      `;
 
-      for (let i = 0; i < 12; i++) {
-        const periodId = crypto.randomUUID();
-        const periodStart = new Date(currentYear, startMonth + i, 1);
-        const periodEnd = new Date(currentYear, startMonth + i + 1, 0);
-        await fastify.sql`
-          INSERT INTO fiscal_periods (id, fiscal_year_id, period_number, start_date, end_date, status)
-          VALUES (${periodId}, ${fiscalYearId}, ${i + 1}, ${periodStart.toISOString().slice(0, 10)}, ${periodEnd.toISOString().slice(0, 10)}, 'open')
-          ON CONFLICT DO NOTHING
-        `;
-      }
+      // All-or-nothing, so a failed attempt can safely be retried.
+      await fastify.sql.begin(async (tx) => {
+        // postgres.js types drop the call signature from TransactionSql
+        const sql = tx as unknown as typeof fastify.sql;
 
-      // ── 4. Activate tenant_modules ──
-      const selectedModules = onboarding.selected_modules ?? template.default_modules;
-      for (const mod of selectedModules) {
-        await fastify.sql`
-          INSERT INTO tenant_modules (id, tenant_id, module_code, is_active, activated_at)
-          VALUES (${crypto.randomUUID()}, ${tenantId}, ${mod}, true, NOW())
-          ON CONFLICT (tenant_id, module_code) DO UPDATE SET is_active = true, activated_at = NOW()
-        `;
-      }
+        // ── 1. Seed Chart of Accounts ──
 
-      // ── 5. Create default roles from template ──
-      for (const roleName of template.default_roles) {
-        const existingRole = await fastify.sql<[{ id: string }?]>`
-          SELECT id FROM roles WHERE name = ${roleName} AND tenant_id = ${tenantId} LIMIT 1
-        `;
-        if (!existingRole[0]) {
-          await fastify.sql`
-            INSERT INTO roles (id, name, tenant_id)
-            VALUES (${crypto.randomUUID()}, ${roleName}, ${tenantId})
+        for (const account of allAccounts) {
+          const accountId = crypto.randomUUID();
+          await sql`
+            INSERT INTO chart_of_accounts (id, code, name_th, name_en, account_type, tenant_id)
+            VALUES (${accountId}, ${account.code}, ${account.nameTh}, ${account.nameEn}, ${account.accountType}, ${tenantId})
             ON CONFLICT DO NOTHING
           `;
         }
-      }
 
-      // ── 6. Mark onboarding completed ──
-      await fastify.sql`
-        UPDATE tenant_onboarding
-        SET completed_at = NOW(),
-            current_step = 6,
-            updated_at = NOW()
-        WHERE tenant_id = ${tenantId}
-      `;
+        // ── 2. Create fiscal year + 12 periods ──
+        await sql`
+          INSERT INTO fiscal_years (id, year, start_date, end_date, tenant_id)
+          VALUES (${fiscalYearId}, ${currentYear}, ${isoDate(currentYear, startMonth, 1)}, ${isoDate(currentYear + 1, startMonth, 0)}, ${tenantId})
+        `;
+
+        for (let i = 0; i < 12; i++) {
+          await sql`
+            INSERT INTO fiscal_periods (id, fiscal_year_id, period_number, start_date, end_date, status)
+            VALUES (${crypto.randomUUID()}, ${fiscalYearId}, ${i + 1}, ${isoDate(currentYear, startMonth + i, 1)}, ${isoDate(currentYear, startMonth + i + 1, 0)}, 'open')
+          `;
+        }
+
+        // ── 3. Seed tax rates (basis points, effective from fiscal year start) ──
+        const taxConfig = (template.default_tax_config ?? {}) as Record<string, unknown>;
+        const taxEffectiveFrom = `${isoDate(currentYear, startMonth, 1)}T00:00:00+07:00`;
+        if (typeof taxConfig['vat_rate'] === 'number') {
+          await sql`
+            INSERT INTO tax_rates (id, tax_type, rate_basis_points, income_type, effective_from, tenant_id)
+            VALUES (${crypto.randomUUID()}, 'vat', ${taxConfig['vat_rate']}, NULL, ${taxEffectiveFrom}, ${tenantId})
+          `;
+        }
+        if (typeof taxConfig['wht_services'] === 'number') {
+          await sql`
+            INSERT INTO tax_rates (id, tax_type, rate_basis_points, income_type, effective_from, tenant_id)
+            VALUES (${crypto.randomUUID()}, 'wht', ${taxConfig['wht_services']}, 'services', ${taxEffectiveFrom}, ${tenantId})
+          `;
+        }
+
+        // ── 4. Activate tenant_modules ──
+        for (const mod of selectedModules) {
+          await sql`
+            INSERT INTO tenant_modules (id, tenant_id, module_code, is_active, activated_at)
+            VALUES (${crypto.randomUUID()}, ${tenantId}, ${mod}, true, NOW())
+            ON CONFLICT (tenant_id, module_code) DO UPDATE SET is_active = true, activated_at = NOW()
+          `;
+        }
+
+        // ── 5. Create default roles from template ──
+        for (const roleName of template.default_roles) {
+          const existingRole = await sql<[{ id: string }?]>`
+            SELECT id FROM roles WHERE name = ${roleName} AND tenant_id = ${tenantId} LIMIT 1
+          `;
+          if (!existingRole[0]) {
+            await sql`
+              INSERT INTO roles (id, name, tenant_id)
+              VALUES (${crypto.randomUUID()}, ${roleName}, ${tenantId})
+              ON CONFLICT DO NOTHING
+            `;
+          }
+        }
+
+        // ── 6. Mark onboarding completed ──
+        await sql`
+          UPDATE tenant_onboarding
+          SET completed_at = NOW(),
+              current_step = 6,
+              updated_at = NOW()
+          WHERE tenant_id = ${tenantId}
+        `;
+      });
 
       request.log.info(
         { tenantId, templateCode, modulesActivated: selectedModules.length, fiscalYearId },

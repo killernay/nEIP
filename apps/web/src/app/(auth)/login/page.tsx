@@ -55,9 +55,15 @@ export default function LoginPage(): React.JSX.Element {
         setAuth(user, data.accessToken);
         // Small delay to let zustand persist sync to localStorage
         await new Promise((r) => setTimeout(r, 100));
-        // If user already has an org (not 'default'), go to dashboard
-        // Otherwise go to onboarding
-        if (payload.tenantId && payload.tenantId !== 'default') {
+        // Go to onboarding only while the tenant has not completed it yet
+        const isDefaultTenant = !payload.tenantId || payload.tenantId === 'default';
+        const onboarded = isDefaultTenant
+          ? Boolean(
+              (await api.get<{ onboarding: { completedAt: string | null } | null }>('/onboarding/status'))
+                .onboarding?.completedAt,
+            )
+          : true;
+        if (onboarded) {
           window.location.href = '/dashboard';
         } else {
           window.location.href = '/onboarding';
